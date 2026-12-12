@@ -2,8 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Briefcase,
   CheckCircle2,
+  ClipboardList,
   Download,
   FileText,
+  LayoutDashboard,
+  Menu,
   Plus,
   Search,
   Sparkles,
@@ -12,7 +15,10 @@ import {
   Users,
   XCircle,
 } from "lucide-react";
-import { api } from "./api/client";
+import { api, getAuthToken, setAuthToken } from "./api/client";
+import WelcomePage from "./components/WelcomePage";
+import AuthPage from "./components/AuthPage";
+import Sidebar from "./components/Sidebar";
 
 const SAMPLE_JOB = {
   title: "Full Stack MERN Developer",
@@ -42,9 +48,16 @@ Software Engineer — CloudCraft Labs (2024 - Present)
 
 export default function App() {
   const [health, setHealth] = useState(null);
+  const [user, setUser] = useState(null);
+  const [authChecked, setAuthChecked] = useState(false);
+  const [view, setView] = useState("welcome"); // "welcome" | "candidate-login" | "admin-login"
+  const [activeMenu, setActiveMenu] = useState("overview");
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+
   const [jobs, setJobs] = useState([]);
   const [selectedJobId, setSelectedJobId] = useState("");
   const [candidates, setCandidates] = useState([]);
+  const [myApplications, setMyApplications] = useState([]);
 
   const [showJobForm, setShowJobForm] = useState(false);
   const [jobForm, setJobForm] = useState({
@@ -77,7 +90,32 @@ export default function App() {
     [jobs, selectedJobId]
   );
 
-  async function refreshAll(preferredJobId) {
+  // Initial health check + session restore
+  useEffect(() => {
+    async function init() {
+      const [healthRes, jobsRes] = await Promise.all([
+        api.getHealth().catch(() => null),
+        api.getJobs().catch(() => ({ jobs: [] })),
+      ]);
+      setHealth(healthRes);
+      setJobs(jobsRes.jobs || []);
+
+      if (getAuthToken()) {
+        try {
+          const me = await api.getMe();
+          setUser(me.user);
+          setActiveMenu(me.user.role === "admin" ? "overview" : "jobs");
+        } catch {
+          setAuthToken("");
+        }
+      }
+      setAuthChecked(true);
+    }
+    init();
+  }, []);
+
+  async function refreshPortalData(currentUser = user, preferredJobId = selectedJobId) {
+    if (!currentUser) return;
     setLoading(true);
     try {
       const [healthRes, jobsRes] = await Promise.all([
@@ -85,23 +123,27 @@ export default function App() {
         api.getJobs(),
       ]);
       setHealth(healthRes);
-      setJobs(jobsRes.jobs || []);
+      const nextJobs = jobsRes.jobs || [];
+      setJobs(nextJobs);
 
       const activeId =
-        preferredJobId ||
-        (jobsRes.jobs?.some((j) => j._id === selectedJobId)
-          ? selectedJobId
-          : jobsRes.jobs?.[0]?._id || "");
-
+        preferredJobId && nextJobs.some((j) => j._id === preferredJobId)
+          ? preferredJobId
+          : nextJobs[0]?._id || "";
       setSelectedJobId(activeId);
 
-      const candRes = await api.getCandidates({
-        jobId: activeId || undefined,
-        status: statusFilter,
-        minScore: minScoreFilter || undefined,
-        search: searchQuery || undefined,
-      });
-      setCandidates(candRes.candidates || []);
+      if (currentUser.role === "admin") {
+        const candRes = await api.getCandidates({
+          jobId: activeId || undefined,
+          status: statusFilter,
+          minScore: minScoreFilter || undefined,
+          search: searchQuery || undefined,
+        });
+        setCandidates(candRes.candidates || []);
+      } else {
+        const myRes = await api.getMyApplications();
+        setMyApplications(myRes.candidates || []);
+      }
     } catch (err) {
       setBanner({ type: "error", text: err.message });
     } finally {
@@ -109,27 +151,40 @@ export default function App() {
     }
   }
 
-  async function refreshCandidates() {
-    try {
-      const res = await api.getCandidates({
+  useEffect(() => {
+    if (user) {
+      refreshPortalData(user);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (user?.role !== "admin") return;
+    api
+      .getCandidates({
         jobId: selectedJobId || undefined,
         status: statusFilter,
         minScore: minScoreFilter || undefined,
         search: searchQuery || undefined,
-      });
-      setCandidates(res.candidates || []);
-    } catch (err) {
-      setBanner({ type: "error", text: err.message });
-    }
+      })
+      .then((res) => setCandidates(res.candidates || []))
+      .catch((err) => setBanner({ type: "error", text: err.message }));
+  }, [selectedJobId, statusFilter, minScoreFilter, searchQuery]);
+
+  function handleAuthSuccess(loggedInUser) {
+    setBanner(null);
+    setUser(loggedInUser);
+    setActiveMenu(loggedInUser.role === "admin" ? "overview" : "jobs");
   }
 
-  useEffect(() => {
-    refreshAll();
-  }, []);
-
-  useEffect(() => {
-    refreshCandidates();
-  }, [selectedJobId, statusFilter, minScoreFilter, searchQuery]);
+  function handleLogout() {
+    setAuthToken("");
+    setUser(null);
+    setCandidates([]);
+    setMyApplications([]);
+    setBanner(null);
+    setView("welcome");
+    setSidebarOpen(false);
+  }
 
   async function handleCreateJob(e) {
     e.preventDefault();
@@ -147,7 +202,7 @@ export default function App() {
         description: "",
       });
       setBanner({ type: "success", text: `Created job "${res.job.title}".` });
-      await refreshAll(res.job._id);
+      await refreshPortalData(user, res.job._id);
     } catch (err) {
       setBanner({ type: "error", text: err.message });
     }
@@ -161,11 +216,12 @@ export default function App() {
       setResumeText(SAMPLE_RESUME);
       setCandidateName("Aarav Sharma");
       setCandidateEmail("aarav.sharma@example.com");
+      setActiveMenu("screen");
       setBanner({
         type: "success",
         text: "Loaded sample Job Description and Resume. Click 'Screen with AI' to test!",
       });
-      await refreshAll(res.job._id);
+      await refreshPortalData(user, res.job._id);
     } catch (err) {
       setBanner({ type: "error", text: err.message });
     }
@@ -176,7 +232,7 @@ export default function App() {
     try {
       await api.deleteJob(jobId);
       setBanner({ type: "success", text: "Job deleted." });
-      await refreshAll("");
+      await refreshPortalData(user, "");
     } catch (err) {
       setBanner({ type: "error", text: err.message });
     }
@@ -185,7 +241,7 @@ export default function App() {
   async function handleScreen(e) {
     e.preventDefault();
     if (!selectedJobId) {
-      setBanner({ type: "error", text: "Create or select a job role first." });
+      setBanner({ type: "error", text: "Select a job role first." });
       return;
     }
 
@@ -198,8 +254,8 @@ export default function App() {
           : {
               jobId: selectedJobId,
               resumeText,
-              name: candidateName,
-              email: candidateEmail,
+              name: candidateName || (user.role === "candidate" ? user.name : ""),
+              email: candidateEmail || (user.role === "candidate" ? user.email : ""),
             };
 
       const res = await api.screenResumes(payload);
@@ -207,11 +263,23 @@ export default function App() {
       setResumeText("");
       setCandidateName("");
       setCandidateEmail("");
-      setBanner({
-        type: "success",
-        text: `Screened ${res.candidates.length} candidate(s) successfully.`,
-      });
-      await refreshAll(selectedJobId);
+
+      if (user.role === "admin") {
+        setBanner({
+          type: "success",
+          text: `Screened ${res.candidates.length} candidate(s) successfully.`,
+        });
+        setActiveMenu("candidates");
+      } else {
+        const latest = res.candidates?.[0];
+        setBanner({
+          type: "success",
+          text: `Application submitted! Your AI Match Score is ${latest?.matchScore ?? 0}% (${latest?.status ?? "pending"}).`,
+        });
+        setActiveMenu("applications");
+      }
+
+      await refreshPortalData(user, selectedJobId);
     } catch (err) {
       setBanner({ type: "error", text: err.message });
     } finally {
@@ -229,7 +297,7 @@ export default function App() {
         topN: topNInput ? Number(topNInput) : undefined,
       });
       setBanner({ type: "success", text: res.message });
-      await refreshAll(selectedJobId);
+      await refreshPortalData(user, selectedJobId);
     } catch (err) {
       setBanner({ type: "error", text: err.message });
     }
@@ -238,7 +306,7 @@ export default function App() {
   async function handleStatusChange(candidateId, status) {
     try {
       await api.updateCandidateStatus(candidateId, status);
-      await refreshAll(selectedJobId);
+      await refreshPortalData(user, selectedJobId);
     } catch (err) {
       setBanner({ type: "error", text: err.message });
     }
@@ -247,7 +315,7 @@ export default function App() {
   async function handleDeleteCandidate(candidateId) {
     try {
       await api.deleteCandidate(candidateId);
-      await refreshAll(selectedJobId);
+      await refreshPortalData(user, selectedJobId);
     } catch (err) {
       setBanner({ type: "error", text: err.message });
     }
@@ -260,7 +328,15 @@ export default function App() {
       return;
     }
 
-    const headers = ["Name", "Email", "Phone", "Match Score", "Status", "Experience (Yrs)", "Matched Skills"];
+    const headers = [
+      "Name",
+      "Email",
+      "Phone",
+      "Match Score",
+      "Status",
+      "Experience (Yrs)",
+      "Matched Skills",
+    ];
     const csvLines = [
       headers.join(","),
       ...rows.map((c) =>
@@ -287,346 +363,459 @@ export default function App() {
     URL.revokeObjectURL(url);
   }
 
+  if (!authChecked) {
+    return <div className="empty-state">Loading TalentPulse AI...</div>;
+  }
+
+  // Unauthenticated routes: Welcome Page -> Candidate Login or Admin Login
+  if (!user) {
+    if (view === "candidate-login") {
+      return (
+        <AuthPage
+          portal="candidate"
+          onSuccess={handleAuthSuccess}
+          onBack={() => setView("welcome")}
+          onSwitchPortal={(next) => setView(`${next}-login`)}
+        />
+      );
+    }
+    if (view === "admin-login") {
+      return (
+        <AuthPage
+          portal="admin"
+          onSuccess={handleAuthSuccess}
+          onBack={() => setView("welcome")}
+          onSwitchPortal={(next) => setView(`${next}-login`)}
+        />
+      );
+    }
+    return (
+      <WelcomePage
+        health={health}
+        openJobsCount={jobs.length}
+        onSelectPortal={(portal) => setView(`${portal}-login`)}
+      />
+    );
+  }
+
   const totalCandidates = jobs.reduce((sum, j) => sum + (j.totalCandidates || 0), 0);
   const totalShortlisted = jobs.reduce((sum, j) => sum + (j.shortlistedCount || 0), 0);
-  const avgScore = useMemo(() => {
-    if (candidates.length === 0) return 0;
-    return Math.round(
-      candidates.reduce((sum, c) => sum + (c.matchScore || 0), 0) / candidates.length
+  const avgScore = candidates.length
+    ? Math.round(candidates.reduce((sum, c) => sum + (c.matchScore || 0), 0) / candidates.length)
+    : 0;
+
+  const sidebarItems =
+    user.role === "admin"
+      ? [
+          { id: "overview", label: "Dashboard Overview", icon: LayoutDashboard },
+          { id: "screen", label: "Screen Resumes", icon: Upload },
+          {
+            id: "candidates",
+            label: "Candidates & Shortlist",
+            icon: Users,
+            badge: totalCandidates,
+          },
+          { id: "jobs", label: "Job Roles", icon: Briefcase, badge: jobs.length },
+        ]
+      : [
+          { id: "jobs", label: "Browse Open Jobs", icon: Briefcase, badge: jobs.length },
+          { id: "apply", label: "Apply / Upload Resume", icon: Upload },
+          {
+            id: "applications",
+            label: "My Applications",
+            icon: ClipboardList,
+            badge: myApplications.length,
+          },
+        ];
+
+  function renderJobSelector() {
+    return (
+      <div className="field">
+        <label>Target Job Role</label>
+        <select
+          className="select"
+          value={selectedJobId}
+          onChange={(e) => setSelectedJobId(e.target.value)}
+        >
+          <option value="">-- Select a job role --</option>
+          {jobs.map((job) => (
+            <option key={job._id} value={job._id}>
+              {job.title} ({job.department} · Cutoff {job.shortlistThreshold}%)
+            </option>
+          ))}
+        </select>
+      </div>
     );
-  }, [candidates]);
+  }
 
-  return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-icon">
-            <Sparkles size={20} />
+  function renderScreeningPanel(isCandidateView = false) {
+    return (
+      <section className="panel">
+        <div className="panel-header">
+          <h2>
+            <Upload size={17} />{" "}
+            {isCandidateView ? "Submit Resume Application" : "Screen Resumes with AI"}
+          </h2>
+          <div className="tabs">
+            <button
+              type="button"
+              className={`tab ${inputMode === "files" ? "active" : ""}`}
+              onClick={() => setInputMode("files")}
+            >
+              Upload PDF / TXT
+            </button>
+            <button
+              type="button"
+              className={`tab ${inputMode === "text" ? "active" : ""}`}
+              onClick={() => setInputMode("text")}
+            >
+              Paste Resume Text
+            </button>
           </div>
+        </div>
+
+        <form className="panel-body stack" onSubmit={handleScreen}>
+          {renderJobSelector()}
+
+          {selectedJob && (
+            <div className="file-chips">
+              {(selectedJob.requiredSkills || []).map((skill) => (
+                <span key={skill} className="chip">
+                  {skill}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {inputMode === "files" ? (
+            <>
+              <label className="dropzone">
+                <input
+                  type="file"
+                  multiple={!isCandidateView}
+                  accept=".pdf,.txt,.md"
+                  style={{ display: "none" }}
+                  onChange={(e) => setFiles(Array.from(e.target.files || []))}
+                />
+                <FileText size={26} style={{ color: "var(--primary)" }} />
+                <div style={{ fontWeight: 600, marginTop: 6 }}>
+                  {isCandidateView
+                    ? "Click to upload your PDF or TXT resume"
+                    : "Click to choose PDF or TXT resumes (up to 20)"}
+                </div>
+                <div style={{ fontSize: "0.8rem", color: "var(--muted)" }}>
+                  Files are parsed and scored automatically against the selected job role
+                </div>
+              </label>
+              {files.length > 0 && (
+                <div className="file-chips">
+                  {files.map((f) => (
+                    <span key={f.name} className="chip">
+                      {f.name} ({Math.ceil(f.size / 1024)} KB)
+                    </span>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="stack">
+              {!isCandidateView && (
+                <div className="row">
+                  <div className="field" style={{ flex: 1 }}>
+                    <label>Candidate Name (optional)</label>
+                    <input
+                      className="input"
+                      placeholder="Auto-extracted if blank"
+                      value={candidateName}
+                      onChange={(e) => setCandidateName(e.target.value)}
+                    />
+                  </div>
+                  <div className="field" style={{ flex: 1 }}>
+                    <label>Candidate Email (optional)</label>
+                    <input
+                      className="input"
+                      placeholder="Auto-extracted if blank"
+                      value={candidateEmail}
+                      onChange={(e) => setCandidateEmail(e.target.value)}
+                    />
+                  </div>
+                </div>
+              )}
+              <div className="field">
+                <label>Resume Content *</label>
+                <textarea
+                  className="textarea"
+                  style={{ minHeight: 150 }}
+                  placeholder="Paste full resume text here..."
+                  value={resumeText}
+                  onChange={(e) => setResumeText(e.target.value)}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="row" style={{ justifyContent: "flex-end" }}>
+            <button
+              type="submit"
+              className="btn btn-primary"
+              disabled={
+                screening ||
+                !selectedJobId ||
+                (inputMode === "files" ? files.length === 0 : !resumeText.trim())
+              }
+            >
+              <Sparkles size={16} />
+              {screening
+                ? "Evaluating with AI..."
+                : isCandidateView
+                ? "Submit & Score Application"
+                : "Screen with AI"}
+            </button>
+          </div>
+        </form>
+      </section>
+    );
+  }
+
+  function renderCandidateCard(c, allowAdminActions = false) {
+    const scoreClass =
+      c.matchScore >= 75 ? "score-high" : c.matchScore >= 50 ? "score-mid" : "score-low";
+
+    return (
+      <article key={c._id} className="candidate-card">
+        <div className="candidate-top">
           <div>
-            <h1>TalentPulse AI</h1>
-            <p>AI Resume Screening & Candidate Shortlisting (MERN + LLM)</p>
+            <div className="row" style={{ gap: 8 }}>
+              <strong style={{ fontSize: "1.02rem" }}>
+                {allowAdminActions ? c.name : c.jobId?.title || "Job Application"}
+              </strong>
+              <span className={`status-badge status-${c.status}`}>{c.status}</span>
+              <span className="pill">{c.aiProvider}</span>
+            </div>
+            <div className="job-meta">
+              {allowAdminActions
+                ? [c.email, c.phone, `${c.experienceYears || 0} yrs exp`, c.education]
+                    .filter(Boolean)
+                    .join(" · ")
+                : [c.jobId?.department, c.jobId?.location, c.resumeFileName]
+                    .filter(Boolean)
+                    .join(" · ")}
+            </div>
           </div>
+          <div className={`score-badge ${scoreClass}`}>{c.matchScore}%</div>
         </div>
 
-        <div className="status-pills">
-          <span className={`pill ${health?.status === "ok" ? "ok" : "err"}`}>
-            API: {health?.status === "ok" ? "Online" : "Offline"}
-          </span>
-          <span className={`pill ${health?.database === "connected" ? "ok" : "warn"}`}>
-            MongoDB: {health?.database || "unknown"}
-          </span>
-          <span className="pill">LLM: {health?.llmProvider || "offline"}</span>
-          <button className="btn btn-secondary btn-sm" onClick={handleLoadSampleDemo}>
-            <Sparkles size={14} /> Load Demo Data
-          </button>
-        </div>
-      </header>
+        <p style={{ margin: 0, fontSize: "0.9rem" }}>{c.summary}</p>
 
-      <main className="container">
-        {banner && (
-          <div className={`alert ${banner.type === "error" ? "alert-error" : "alert-success"}`}>
-            {banner.text}
+        <div className="file-chips">
+          {(c.matchedSkills || []).map((s) => (
+            <span key={`m-${s}`} className="chip matched">
+              + {s}
+            </span>
+          ))}
+          {(c.missingSkills || []).map((s) => (
+            <span key={`x-${s}`} className="chip missing">
+              - {s}
+            </span>
+          ))}
+        </div>
+
+        {(c.strengths?.length > 0 || c.concerns?.length > 0) && (
+          <div className="insights-grid">
+            {c.strengths?.length > 0 && (
+              <div className="insight-box">
+                <strong>Strengths</strong>
+                <ul>
+                  {c.strengths.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {c.concerns?.length > 0 && (
+              <div className="insight-box">
+                <strong>Gaps / Concerns</strong>
+                <ul>
+                  {c.concerns.map((item, idx) => (
+                    <li key={idx}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
         )}
 
-        <section className="stats-grid">
-          <div className="stat-card">
-            <div>
-              <div className="stat-label">Open Job Roles</div>
-              <div className="stat-value">{jobs.length}</div>
-            </div>
-            <div className="stat-icon">
-              <Briefcase size={20} />
-            </div>
-          </div>
-          <div className="stat-card">
-            <div>
-              <div className="stat-label">Screened Resumes</div>
-              <div className="stat-value">{totalCandidates}</div>
-            </div>
-            <div className="stat-icon">
-              <Users size={20} />
-            </div>
-          </div>
-          <div className="stat-card">
-            <div>
-              <div className="stat-label">Shortlisted Candidates</div>
-              <div className="stat-value">{totalShortlisted}</div>
-            </div>
-            <div className="stat-icon">
-              <CheckCircle2 size={20} />
-            </div>
-          </div>
-          <div className="stat-card">
-            <div>
-              <div className="stat-label">Avg Match Score (View)</div>
-              <div className="stat-value">{avgScore}%</div>
-            </div>
-            <div className="stat-icon">
-              <Sparkles size={20} />
-            </div>
-          </div>
-        </section>
-
-        <div className="main-grid">
-          {/* Left Column: Jobs */}
-          <aside className="panel">
-            <div className="panel-header">
-              <h2>
-                <Briefcase size={17} /> Job Roles
-              </h2>
+        {allowAdminActions && (
+          <div className="row" style={{ justifyContent: "space-between" }}>
+            <div className="row">
               <button
-                className="btn btn-primary btn-sm"
-                onClick={() => setShowJobForm((v) => !v)}
+                className="btn btn-success btn-sm"
+                onClick={() => handleStatusChange(c._id, "shortlisted")}
               >
-                <Plus size={15} /> {showJobForm ? "Close" : "New Job"}
+                <CheckCircle2 size={14} /> Shortlist
+              </button>
+              <button
+                className="btn btn-indigo btn-sm"
+                onClick={() => handleStatusChange(c._id, "interview")}
+              >
+                Interview
+              </button>
+              <button
+                className="btn btn-danger btn-sm"
+                onClick={() => handleStatusChange(c._id, "rejected")}
+              >
+                <XCircle size={14} /> Reject
               </button>
             </div>
+            <button
+              className="btn btn-secondary btn-sm"
+              onClick={() => handleDeleteCandidate(c._id)}
+            >
+              <Trash2 size={14} /> Remove
+            </button>
+          </div>
+        )}
+      </article>
+    );
+  }
 
-            <div className="panel-body stack">
-              {showJobForm && (
-                <form className="stack" onSubmit={handleCreateJob}>
-                  <div className="field">
-                    <label>Job Title *</label>
-                    <input
-                      className="input"
-                      required
-                      placeholder="e.g., Full Stack MERN Developer"
-                      value={jobForm.title}
-                      onChange={(e) => setJobForm({ ...jobForm, title: e.target.value })}
-                    />
-                  </div>
-                  <div className="row">
-                    <div className="field" style={{ flex: 1 }}>
-                      <label>Department</label>
-                      <input
-                        className="input"
-                        value={jobForm.department}
-                        onChange={(e) => setJobForm({ ...jobForm, department: e.target.value })}
-                      />
-                    </div>
-                    <div className="field" style={{ flex: 1 }}>
-                      <label>Location</label>
-                      <input
-                        className="input"
-                        value={jobForm.location}
-                        onChange={(e) => setJobForm({ ...jobForm, location: e.target.value })}
-                      />
-                    </div>
-                  </div>
-                  <div className="row">
-                    <div className="field" style={{ flex: 1 }}>
-                      <label>Min Exp (Yrs)</label>
-                      <input
-                        type="number"
-                        min="0"
-                        className="input"
-                        value={jobForm.minExperienceYears}
-                        onChange={(e) =>
-                          setJobForm({ ...jobForm, minExperienceYears: Number(e.target.value) })
-                        }
-                      />
-                    </div>
-                    <div className="field" style={{ flex: 1 }}>
-                      <label>Shortlist Cutoff (%)</label>
-                      <input
-                        type="number"
-                        min="0"
-                        max="100"
-                        className="input"
-                        value={jobForm.shortlistThreshold}
-                        onChange={(e) =>
-                          setJobForm({ ...jobForm, shortlistThreshold: Number(e.target.value) })
-                        }
-                      />
-                    </div>
-                  </div>
-                  <div className="field">
-                    <label>Required Skills (comma-separated)</label>
-                    <input
-                      className="input"
-                      placeholder="React, Node.js, MongoDB, Express"
-                      value={jobForm.requiredSkills}
-                      onChange={(e) => setJobForm({ ...jobForm, requiredSkills: e.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>Job Description *</label>
-                    <textarea
-                      className="textarea"
-                      required
-                      placeholder="Describe responsibilities, tech stack, and qualifications..."
-                      value={jobForm.description}
-                      onChange={(e) => setJobForm({ ...jobForm, description: e.target.value })}
-                    />
-                  </div>
-                  <button type="submit" className="btn btn-primary">
-                    Save Job Role
-                  </button>
-                </form>
-              )}
+  return (
+    <div className="workspace-shell">
+      <Sidebar
+        user={user}
+        items={sidebarItems}
+        activeItem={activeMenu}
+        onSelect={setActiveMenu}
+        onLogout={handleLogout}
+        open={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+      />
 
-              <div className="job-list">
-                {jobs.length === 0 ? (
-                  <div className="empty-state">
-                    No job roles yet. Click <strong>New Job</strong> or{" "}
-                    <strong>Load Demo Data</strong>.
-                  </div>
-                ) : (
-                  jobs.map((job) => (
-                    <div
-                      key={job._id}
-                      className={`job-card ${job._id === selectedJobId ? "active" : ""}`}
-                      onClick={() => setSelectedJobId(job._id)}
-                    >
-                      <div className="job-card-top">
-                        <div>
-                          <div className="job-title">{job.title}</div>
-                          <div className="job-meta">
-                            {job.department} · {job.location} · Cutoff {job.shortlistThreshold}%
-                          </div>
-                        </div>
-                        <button
-                          className="btn btn-secondary btn-sm"
-                          title="Delete job"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteJob(job._id);
-                          }}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                      <div className="job-meta" style={{ marginTop: 8 }}>
-                        {job.totalCandidates || 0} screened ·{" "}
-                        <strong>{job.shortlistedCount || 0} shortlisted</strong> · Avg{" "}
-                        {job.avgScore || 0}%
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
+      <div className="workspace-main">
+        <header className="topbar">
+          <div className="row">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm menu-toggle"
+              onClick={() => setSidebarOpen(true)}
+              aria-label="Open side menu"
+            >
+              <Menu size={17} /> Menu
+            </button>
+            <div>
+              <strong style={{ fontSize: "1rem" }}>
+                {sidebarItems.find((i) => i.id === activeMenu)?.label || "Dashboard"}
+              </strong>
             </div>
-          </aside>
+          </div>
 
-          {/* Right Column: Screening + Candidate Shortlist */}
-          <div className="stack" style={{ gap: 24 }}>
-            <section className="panel">
-              <div className="panel-header">
-                <h2>
-                  <Upload size={17} /> Screen Resumes{" "}
-                  {selectedJob ? `for ${selectedJob.title}` : ""}
-                </h2>
-                <div className="tabs">
-                  <button
-                    type="button"
-                    className={`tab ${inputMode === "files" ? "active" : ""}`}
-                    onClick={() => setInputMode("files")}
-                  >
-                    Upload PDF / TXT
+          <div className="status-pills">
+            <span className={`pill ${health?.status === "ok" ? "ok" : "err"}`}>
+              API: {health?.status === "ok" ? "Online" : "Offline"}
+            </span>
+            <span className={`pill ${health?.database === "connected" ? "ok" : "warn"}`}>
+              MongoDB: {health?.database || "unknown"}
+            </span>
+            <span className="pill">LLM: {health?.llmProvider || "ready"}</span>
+            {user.role === "admin" && (
+              <button className="btn btn-secondary btn-sm" onClick={handleLoadSampleDemo}>
+                <Sparkles size={14} /> Load Demo Data
+              </button>
+            )}
+          </div>
+        </header>
+
+        <main className="container">
+          {banner && (
+            <div className={`alert ${banner.type === "error" ? "alert-error" : "alert-success"}`}>
+              {banner.text}
+            </div>
+          )}
+
+          {/* ADMIN VIEWS */}
+          {user.role === "admin" && activeMenu === "overview" && (
+            <div className="stack" style={{ gap: 24 }}>
+              <section className="stats-grid" style={{ marginBottom: 0 }}>
+                <div className="stat-card">
+                  <div>
+                    <div className="stat-label">Open Job Roles</div>
+                    <div className="stat-value">{jobs.length}</div>
+                  </div>
+                  <div className="stat-icon">
+                    <Briefcase size={20} />
+                  </div>
+                </div>
+                <div className="stat-card">
+                  <div>
+                    <div className="stat-label">Screened Resumes</div>
+                    <div className="stat-value">{totalCandidates}</div>
+                  </div>
+                  <div className="stat-icon">
+                    <Users size={20} />
+                  </div>
+                </div>
+                <div className="stat-card">
+                  <div>
+                    <div className="stat-label">Shortlisted Candidates</div>
+                    <div className="stat-value">{totalShortlisted}</div>
+                  </div>
+                  <div className="stat-icon">
+                    <CheckCircle2 size={20} />
+                  </div>
+                </div>
+                <div className="stat-card">
+                  <div>
+                    <div className="stat-label">Avg Match Score</div>
+                    <div className="stat-value">{avgScore}%</div>
+                  </div>
+                  <div className="stat-icon">
+                    <Sparkles size={20} />
+                  </div>
+                </div>
+              </section>
+
+              <div className="panel">
+                <div className="panel-header">
+                  <h2>Quick Actions</h2>
+                </div>
+                <div className="panel-body row">
+                  <button className="btn btn-primary" onClick={() => setActiveMenu("jobs")}>
+                    <Plus size={16} /> Create / Manage Jobs
                   </button>
-                  <button
-                    type="button"
-                    className={`tab ${inputMode === "text" ? "active" : ""}`}
-                    onClick={() => setInputMode("text")}
-                  >
-                    Paste Resume Text
+                  <button className="btn btn-secondary" onClick={() => setActiveMenu("screen")}>
+                    <Upload size={16} /> Screen Resumes
+                  </button>
+                  <button className="btn btn-secondary" onClick={() => setActiveMenu("candidates")}>
+                    <Users size={16} /> View Ranked Shortlist
+                  </button>
+                  <button className="btn btn-indigo" onClick={handleLoadSampleDemo}>
+                    <Sparkles size={16} /> Load Demo Job & Resume
                   </button>
                 </div>
               </div>
 
-              <form className="panel-body stack" onSubmit={handleScreen}>
-                {selectedJob && (
-                  <div className="file-chips">
-                    {(selectedJob.requiredSkills || []).map((skill) => (
-                      <span key={skill} className="chip">
-                        {skill}
-                      </span>
-                    ))}
+              {candidates.length > 0 && (
+                <div className="panel">
+                  <div className="panel-header">
+                    <h2>Top Ranked Candidates</h2>
+                    <button
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setActiveMenu("candidates")}
+                    >
+                      View All
+                    </button>
                   </div>
-                )}
-
-                {inputMode === "files" ? (
-                  <>
-                    <label className="dropzone">
-                      <input
-                        type="file"
-                        multiple
-                        accept=".pdf,.txt,.md"
-                        style={{ display: "none" }}
-                        onChange={(e) => setFiles(Array.from(e.target.files || []))}
-                      />
-                      <FileText size={26} style={{ color: "var(--primary)" }} />
-                      <div style={{ fontWeight: 600, marginTop: 6 }}>
-                        Click to choose PDF or TXT resumes (up to 20)
-                      </div>
-                      <div style={{ fontSize: "0.8rem", color: "var(--muted)" }}>
-                        Files are parsed and scored automatically against the selected job role
-                      </div>
-                    </label>
-                    {files.length > 0 && (
-                      <div className="file-chips">
-                        {files.map((f) => (
-                          <span key={f.name} className="chip">
-                            {f.name} ({Math.ceil(f.size / 1024)} KB)
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div className="stack">
-                    <div className="row">
-                      <div className="field" style={{ flex: 1 }}>
-                        <label>Candidate Name (optional)</label>
-                        <input
-                          className="input"
-                          placeholder="Auto-extracted if blank"
-                          value={candidateName}
-                          onChange={(e) => setCandidateName(e.target.value)}
-                        />
-                      </div>
-                      <div className="field" style={{ flex: 1 }}>
-                        <label>Candidate Email (optional)</label>
-                        <input
-                          className="input"
-                          placeholder="Auto-extracted if blank"
-                          value={candidateEmail}
-                          onChange={(e) => setCandidateEmail(e.target.value)}
-                        />
-                      </div>
-                    </div>
-                    <div className="field">
-                      <label>Resume Content *</label>
-                      <textarea
-                        className="textarea"
-                        style={{ minHeight: 140 }}
-                        placeholder="Paste full resume text here..."
-                        value={resumeText}
-                        onChange={(e) => setResumeText(e.target.value)}
-                      />
-                    </div>
+                  <div className="panel-body candidate-list">
+                    {candidates.slice(0, 3).map((c) => renderCandidateCard(c, true))}
                   </div>
-                )}
-
-                <div className="row" style={{ justifyContent: "flex-end" }}>
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={
-                      screening ||
-                      !selectedJobId ||
-                      (inputMode === "files" ? files.length === 0 : !resumeText.trim())
-                    }
-                  >
-                    <Sparkles size={16} />
-                    {screening ? "Screening with AI..." : "Screen with AI"}
-                  </button>
                 </div>
-              </form>
-            </section>
+              )}
+            </div>
+          )}
 
+          {user.role === "admin" && activeMenu === "screen" && renderScreeningPanel(false)}
+
+          {user.role === "admin" && activeMenu === "candidates" && (
             <section className="panel">
               <div className="panel-header">
                 <h2>
@@ -657,6 +846,20 @@ export default function App() {
 
               <div className="panel-body stack">
                 <div className="row">
+                  <select
+                    className="select"
+                    style={{ flex: 1, minWidth: 180 }}
+                    value={selectedJobId}
+                    onChange={(e) => setSelectedJobId(e.target.value)}
+                  >
+                    <option value="">All Job Roles</option>
+                    {jobs.map((j) => (
+                      <option key={j._id} value={j._id}>
+                        {j.title}
+                      </option>
+                    ))}
+                  </select>
+
                   <div className="field" style={{ flex: 2, minWidth: 180 }}>
                     <div style={{ position: "relative" }}>
                       <Search
@@ -708,117 +911,261 @@ export default function App() {
                   <div className="empty-state">Loading candidates...</div>
                 ) : candidates.length === 0 ? (
                   <div className="empty-state">
-                    No candidates match the current filters. Upload or paste a resume above to
-                    start screening.
+                    No candidates match the current filters. Go to <strong>Screen Resumes</strong>{" "}
+                    to upload or paste a resume.
                   </div>
                 ) : (
                   <div className="candidate-list">
-                    {candidates.map((c) => {
-                      const scoreClass =
-                        c.matchScore >= 75
-                          ? "score-high"
-                          : c.matchScore >= 50
-                          ? "score-mid"
-                          : "score-low";
-
-                      return (
-                        <article key={c._id} className="candidate-card">
-                          <div className="candidate-top">
-                            <div>
-                              <div className="row" style={{ gap: 8 }}>
-                                <strong style={{ fontSize: "1.02rem" }}>{c.name}</strong>
-                                <span className={`status-badge status-${c.status}`}>
-                                  {c.status}
-                                </span>
-                                <span className="pill">{c.aiProvider}</span>
-                              </div>
-                              <div className="job-meta">
-                                {[c.email, c.phone, `${c.experienceYears || 0} yrs exp`, c.education]
-                                  .filter(Boolean)
-                                  .join(" · ")}
-                              </div>
-                            </div>
-                            <div className={`score-badge ${scoreClass}`}>{c.matchScore}%</div>
-                          </div>
-
-                          <p style={{ margin: 0, fontSize: "0.9rem" }}>{c.summary}</p>
-
-                          <div className="file-chips">
-                            {(c.matchedSkills || []).map((s) => (
-                              <span key={`m-${s}`} className="chip matched">
-                                + {s}
-                              </span>
-                            ))}
-                            {(c.missingSkills || []).map((s) => (
-                              <span key={`x-${s}`} className="chip missing">
-                                - {s}
-                              </span>
-                            ))}
-                          </div>
-
-                          {(c.strengths?.length > 0 || c.concerns?.length > 0) && (
-                            <div className="insights-grid">
-                              {c.strengths?.length > 0 && (
-                                <div className="insight-box">
-                                  <strong>Strengths</strong>
-                                  <ul>
-                                    {c.strengths.map((item, idx) => (
-                                      <li key={idx}>{item}</li>
-                                    ))}
-                                  </ul>
-                                </div>
-                              )}
-                              {c.concerns?.length > 0 && (
-                                <div className="insight-box">
-                                  <strong>Gaps / Concerns</strong>
-                                  <ul>
-                                    {c.concerns.map((item, idx) => (
-                                      <li key={idx}>{item}</li>
-                                    ))}
-                                  </ul>
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          <div className="row" style={{ justifyContent: "space-between" }}>
-                            <div className="row">
-                              <button
-                                className="btn btn-success btn-sm"
-                                onClick={() => handleStatusChange(c._id, "shortlisted")}
-                              >
-                                <CheckCircle2 size={14} /> Shortlist
-                              </button>
-                              <button
-                                className="btn btn-indigo btn-sm"
-                                onClick={() => handleStatusChange(c._id, "interview")}
-                              >
-                                Interview
-                              </button>
-                              <button
-                                className="btn btn-danger btn-sm"
-                                onClick={() => handleStatusChange(c._id, "rejected")}
-                              >
-                                <XCircle size={14} /> Reject
-                              </button>
-                            </div>
-                            <button
-                              className="btn btn-secondary btn-sm"
-                              onClick={() => handleDeleteCandidate(c._id)}
-                            >
-                              <Trash2 size={14} /> Remove
-                            </button>
-                          </div>
-                        </article>
-                      );
-                    })}
+                    {candidates.map((c) => renderCandidateCard(c, true))}
                   </div>
                 )}
               </div>
             </section>
-          </div>
-        </div>
-      </main>
+          )}
+
+          {user.role === "admin" && activeMenu === "jobs" && (
+            <section className="panel">
+              <div className="panel-header">
+                <h2>
+                  <Briefcase size={17} /> Job Roles ({jobs.length})
+                </h2>
+                <button
+                  className="btn btn-primary btn-sm"
+                  onClick={() => setShowJobForm((v) => !v)}
+                >
+                  <Plus size={15} /> {showJobForm ? "Close Form" : "New Job"}
+                </button>
+              </div>
+
+              <div className="panel-body stack">
+                {showJobForm && (
+                  <form className="stack" onSubmit={handleCreateJob}>
+                    <div className="field">
+                      <label>Job Title *</label>
+                      <input
+                        className="input"
+                        required
+                        placeholder="e.g., Full Stack MERN Developer"
+                        value={jobForm.title}
+                        onChange={(e) => setJobForm({ ...jobForm, title: e.target.value })}
+                      />
+                    </div>
+                    <div className="row">
+                      <div className="field" style={{ flex: 1 }}>
+                        <label>Department</label>
+                        <input
+                          className="input"
+                          value={jobForm.department}
+                          onChange={(e) => setJobForm({ ...jobForm, department: e.target.value })}
+                        />
+                      </div>
+                      <div className="field" style={{ flex: 1 }}>
+                        <label>Location</label>
+                        <input
+                          className="input"
+                          value={jobForm.location}
+                          onChange={(e) => setJobForm({ ...jobForm, location: e.target.value })}
+                        />
+                      </div>
+                    </div>
+                    <div className="row">
+                      <div className="field" style={{ flex: 1 }}>
+                        <label>Min Exp (Yrs)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          className="input"
+                          value={jobForm.minExperienceYears}
+                          onChange={(e) =>
+                            setJobForm({
+                              ...jobForm,
+                              minExperienceYears: Number(e.target.value),
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="field" style={{ flex: 1 }}>
+                        <label>Shortlist Cutoff (%)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          max="100"
+                          className="input"
+                          value={jobForm.shortlistThreshold}
+                          onChange={(e) =>
+                            setJobForm({
+                              ...jobForm,
+                              shortlistThreshold: Number(e.target.value),
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+                    <div className="field">
+                      <label>Required Skills (comma-separated)</label>
+                      <input
+                        className="input"
+                        placeholder="React, Node.js, MongoDB, Express"
+                        value={jobForm.requiredSkills}
+                        onChange={(e) => setJobForm({ ...jobForm, requiredSkills: e.target.value })}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>Job Description *</label>
+                      <textarea
+                        className="textarea"
+                        required
+                        placeholder="Describe responsibilities, tech stack, and qualifications..."
+                        value={jobForm.description}
+                        onChange={(e) => setJobForm({ ...jobForm, description: e.target.value })}
+                      />
+                    </div>
+                    <button type="submit" className="btn btn-primary">
+                      Save Job Role
+                    </button>
+                  </form>
+                )}
+
+                <div className="job-list">
+                  {jobs.length === 0 ? (
+                    <div className="empty-state">
+                      No job roles yet. Click <strong>New Job</strong> or{" "}
+                      <strong>Load Demo Data</strong>.
+                    </div>
+                  ) : (
+                    jobs.map((job) => (
+                      <div
+                        key={job._id}
+                        className={`job-card ${job._id === selectedJobId ? "active" : ""}`}
+                        onClick={() => setSelectedJobId(job._id)}
+                      >
+                        <div className="job-card-top">
+                          <div>
+                            <div className="job-title">{job.title}</div>
+                            <div className="job-meta">
+                              {job.department} · {job.location} · Cutoff {job.shortlistThreshold}%
+                            </div>
+                          </div>
+                          <div className="row">
+                            <button
+                              className="btn btn-secondary btn-sm"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setSelectedJobId(job._id);
+                                setActiveMenu("screen");
+                              }}
+                            >
+                              Screen Resumes
+                            </button>
+                            <button
+                              className="btn btn-secondary btn-sm"
+                              title="Delete job"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteJob(job._id);
+                              }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </div>
+                        <p style={{ margin: "8px 0 0", fontSize: "0.86rem", color: "var(--muted)" }}>
+                          {job.description}
+                        </p>
+                        <div className="job-meta" style={{ marginTop: 8 }}>
+                          {job.totalCandidates || 0} screened ·{" "}
+                          <strong>{job.shortlistedCount || 0} shortlisted</strong> · Avg{" "}
+                          {job.avgScore || 0}%
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* CANDIDATE VIEWS */}
+          {user.role === "candidate" && activeMenu === "jobs" && (
+            <section className="panel">
+              <div className="panel-header">
+                <h2>
+                  <Briefcase size={17} /> Open Job Roles ({jobs.length})
+                </h2>
+              </div>
+              <div className="panel-body">
+                {jobs.length === 0 ? (
+                  <div className="empty-state">
+                    No open job postings right now. Ask an admin to publish a role.
+                  </div>
+                ) : (
+                  <div className="job-list">
+                    {jobs.map((job) => (
+                      <div key={job._id} className="job-card">
+                        <div className="job-card-top">
+                          <div>
+                            <div className="job-title">{job.title}</div>
+                            <div className="job-meta">
+                              {job.department} · {job.location} · Min {job.minExperienceYears || 0}{" "}
+                              yrs · Shortlist Cutoff {job.shortlistThreshold}%
+                            </div>
+                          </div>
+                          <button
+                            className="btn btn-primary btn-sm"
+                            onClick={() => {
+                              setSelectedJobId(job._id);
+                              setActiveMenu("apply");
+                            }}
+                          >
+                            Apply Now
+                          </button>
+                        </div>
+                        <p style={{ margin: "8px 0", fontSize: "0.88rem" }}>{job.description}</p>
+                        <div className="file-chips">
+                          {(job.requiredSkills || []).map((skill) => (
+                            <span key={skill} className="chip">
+                              {skill}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+
+          {user.role === "candidate" && activeMenu === "apply" && renderScreeningPanel(true)}
+
+          {user.role === "candidate" && activeMenu === "applications" && (
+            <section className="panel">
+              <div className="panel-header">
+                <h2>
+                  <ClipboardList size={17} /> My Applications ({myApplications.length})
+                </h2>
+                <button className="btn btn-primary btn-sm" onClick={() => setActiveMenu("apply")}>
+                  <Upload size={14} /> New Application
+                </button>
+              </div>
+              <div className="panel-body">
+                {loading ? (
+                  <div className="empty-state">Loading your applications...</div>
+                ) : myApplications.length === 0 ? (
+                  <div className="empty-state">
+                    You haven&apos;t applied to any roles yet. Browse open jobs to submit your
+                    resume.
+                  </div>
+                ) : (
+                  <div className="candidate-list">
+                    {myApplications.map((c) => renderCandidateCard(c, false))}
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

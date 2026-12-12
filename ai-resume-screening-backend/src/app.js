@@ -3,6 +3,7 @@ import cors from "cors";
 import mongoose from "mongoose";
 import jobRoutes from "./routes/jobRoutes.js";
 import candidateRoutes from "./routes/candidateRoutes.js";
+import authRoutes from "./routes/authRoutes.js";
 
 const app = express();
 
@@ -33,7 +34,7 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
-app.use(["/api/jobs", "/api/candidates"], (_req, res, next) => {
+app.use(["/api/auth", "/api/jobs", "/api/candidates"], (_req, res, next) => {
   if (mongoose.connection.readyState !== 1) {
     return res.status(503).json({
       error: "MongoDB is not connected. Add MONGODB_URI to .env and restart the backend.",
@@ -42,6 +43,7 @@ app.use(["/api/jobs", "/api/candidates"], (_req, res, next) => {
   next();
 });
 
+app.use("/api/auth", authRoutes);
 app.use("/api/jobs", jobRoutes);
 app.use("/api/candidates", candidateRoutes);
 

@@ -5,6 +5,7 @@ import { Job } from "../models/Job.js";
 import { Candidate } from "../models/Candidate.js";
 import { extractResumeText } from "../services/resumeParser.js";
 import { screenResumeWithLLM } from "../services/llmScreener.js";
+import { requireAuth, requireRole } from "../utils/auth.js";
 
 const router = Router();
 
@@ -32,8 +33,24 @@ const uploadMiddleware = upload.fields([
   { name: "resume", maxCount: 1 },
 ]);
 
-// List & filter candidates
-router.get("/", async (req, res, next) => {
+// Logged-in candidate's own applications
+router.get("/my", requireAuth, async (req, res, next) => {
+  try {
+    const candidates = await Candidate.find({
+      $or: [{ userId: req.user.id }, { email: req.user.email }],
+    })
+      .populate("jobId", "title department location shortlistThreshold")
+      .sort({ createdAt: -1 })
+      .lean();
+
+    res.json({ candidates });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// List & filter all candidates (Admin only)
+router.get("/", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     const { jobId, status, minScore, search } = req.query;
     const filter = {};
@@ -71,8 +88,8 @@ router.get("/", async (req, res, next) => {
   }
 });
 
-// Get single candidate
-router.get("/:id", async (req, res, next) => {
+// Get single candidate (Admin or owner)
+router.get("/:id", requireAuth, async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: "Invalid candidate ID." });
@@ -84,6 +101,12 @@ router.get("/:id", async (req, res, next) => {
     if (!candidate) {
       return res.status(404).json({ error: "Candidate not found." });
     }
+    const isOwner =
+      (candidate.userId && String(candidate.userId) === req.user.id) ||
+      candidate.email === req.user.email;
+    if (req.user.role !== "admin" && !isOwner) {
+      return res.status(403).json({ error: "Access denied." });
+    }
     res.json({ candidate });
   } catch (err) {
     next(err);
@@ -91,10 +114,11 @@ router.get("/:id", async (req, res, next) => {
 });
 
 // Screen one or more uploaded resumes (or raw resumeText) against a Job
-router.post("/screen", uploadMiddleware, async (req, res, next) => {
+router.post("/screen", requireAuth, uploadMiddleware, async (req, res, next) => {
   try {
     const { jobId, jobTitle, jobDescription, requiredSkills, resumeText, name, email, phone } =
       req.body;
+    const isAdmin = req.user.role === "admin";
 
     let job = null;
     if (jobId) {
@@ -105,7 +129,7 @@ router.post("/screen", uploadMiddleware, async (req, res, next) => {
       if (!job) {
         return res.status(404).json({ error: "Target job not found." });
       }
-    } else if (jobDescription) {
+    } else if (isAdmin && jobDescription) {
       job = await Job.create({
         title: jobTitle || "General Role",
         description: jobDescription,
@@ -118,7 +142,7 @@ router.post("/screen", uploadMiddleware, async (req, res, next) => {
     } else {
       return res
         .status(400)
-        .json({ error: "Provide either an existing jobId or a jobDescription." });
+        .json({ error: "Select a valid job posting before submitting a resume." });
     }
 
     const uploadedFiles = [
@@ -153,8 +177,9 @@ router.post("/screen", uploadMiddleware, async (req, res, next) => {
 
       const candidate = await Candidate.create({
         jobId: job._id,
-        name: name || analysis.name,
-        email: email || analysis.email,
+        userId: isAdmin ? null : req.user.id,
+        name: name || (isAdmin ? analysis.name : req.user.name) || analysis.name,
+        email: email || (isAdmin ? analysis.email : req.user.email) || analysis.email,
         phone: phone || analysis.phone,
         resumeFileName: item.fileName,
         resumeText: item.text,
@@ -181,8 +206,8 @@ router.post("/screen", uploadMiddleware, async (req, res, next) => {
   }
 });
 
-// Auto-shortlist candidates for a job by threshold or topN
-router.post("/shortlist/auto", async (req, res, next) => {
+// Auto-shortlist candidates for a job by threshold or topN (Admin only)
+router.post("/shortlist/auto", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     const { jobId, minScore, topN } = req.body;
     if (!jobId || !mongoose.isValidObjectId(jobId)) {
@@ -223,8 +248,8 @@ router.post("/shortlist/auto", async (req, res, next) => {
   }
 });
 
-// Update candidate status manually (shortlisted | interview | rejected | pending)
-router.patch("/:id/status", async (req, res, next) => {
+// Update candidate status manually (Admin only)
+router.patch("/:id/status", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: "Invalid candidate ID." });
@@ -249,8 +274,8 @@ router.patch("/:id/status", async (req, res, next) => {
   }
 });
 
-// Delete candidate
-router.delete("/:id", async (req, res, next) => {
+// Delete candidate (Admin only)
+router.delete("/:id", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: "Invalid candidate ID." });

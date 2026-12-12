@@ -1,8 +1,27 @@
 const BASE_URL = (import.meta.env.VITE_API_URL || "").replace(/\/$/, "");
+const TOKEN_KEY = "talentpulse_token";
+
+export function getAuthToken() {
+  return localStorage.getItem(TOKEN_KEY) || "";
+}
+
+export function setAuthToken(token) {
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+  }
+}
 
 async function request(path, options = {}) {
   const url = `${BASE_URL}${path}`;
-  const response = await fetch(url, options);
+  const token = getAuthToken();
+  const headers = new Headers(options.headers || {});
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const response = await fetch(url, { ...options, headers });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new Error(data.error || `Request failed (${response.status})`);
@@ -12,6 +31,20 @@ async function request(path, options = {}) {
 
 export const api = {
   getHealth: () => request("/api/health"),
+
+  registerCandidate: (payload) =>
+    request("/api/auth/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  login: (payload) =>
+    request("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  getMe: () => request("/api/auth/me"),
 
   getJobs: () => request("/api/jobs"),
   createJob: (payload) =>
@@ -24,6 +57,8 @@ export const api = {
     request(`/api/jobs/${id}`, {
       method: "DELETE",
     }),
+
+  getMyApplications: () => request("/api/candidates/my"),
 
   getCandidates: (params = {}) => {
     const query = new URLSearchParams();

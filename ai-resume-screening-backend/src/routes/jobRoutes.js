@@ -2,6 +2,7 @@ import { Router } from "express";
 import mongoose from "mongoose";
 import { Job } from "../models/Job.js";
 import { Candidate } from "../models/Candidate.js";
+import { optionalAuth, requireAuth, requireRole } from "../utils/auth.js";
 
 const router = Router();
 
@@ -18,10 +19,17 @@ function parseSkills(skills) {
   return [];
 }
 
-// List all jobs with candidate counts
-router.get("/", async (req, res, next) => {
+// List jobs (admins receive candidate screening stats; candidates/public receive open roles)
+router.get("/", optionalAuth, async (req, res, next) => {
   try {
-    const jobs = await Job.find().sort({ createdAt: -1 }).lean();
+    const isAdmin = req.user?.role === "admin";
+    const filter = isAdmin ? {} : { status: "open" };
+    const jobs = await Job.find(filter).sort({ createdAt: -1 }).lean();
+
+    if (!isAdmin) {
+      return res.json({ jobs });
+    }
+
     const counts = await Candidate.aggregate([
       {
         $group: {
@@ -53,8 +61,8 @@ router.get("/", async (req, res, next) => {
   }
 });
 
-// Create a job posting
-router.post("/", async (req, res, next) => {
+// Create a job posting (Admin only)
+router.post("/", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     const {
       title,
@@ -103,8 +111,8 @@ router.get("/:id", async (req, res, next) => {
   }
 });
 
-// Update job
-router.put("/:id", async (req, res, next) => {
+// Update job (Admin only)
+router.put("/:id", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: "Invalid job ID." });
@@ -128,8 +136,8 @@ router.put("/:id", async (req, res, next) => {
   }
 });
 
-// Delete job and associated candidates
-router.delete("/:id", async (req, res, next) => {
+// Delete job and associated candidates (Admin only)
+router.delete("/:id", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: "Invalid job ID." });
